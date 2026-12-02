@@ -90,30 +90,40 @@ TorchCodec versions. Worker failures include traceback logs, source paths,
 exception type, `data.errors.json` and `data.summary.json` totals.
 
 In `data.summary.json`, `output_records` counts the records written by cutting.
-A pipeline run also reports what happened to them afterwards:
-`subsampled_silence_records` were removed by `subsampling_factor_for_silence`,
-`filtered_records` by the text, language and filter-word checks (listed in
-`bad_examples.tsv`, `french_examples.tsv`, `english_examples.tsv` and
-`filtered_*_records.tsv`), and `exported_records` are the rows of `data.ljson`
-and the Hugging Face dataset. `output_records` is the sum of these three.
+`subsampled_silence_records` counts rows removed from `data.ljson` by
+`subsampling_factor_for_silence`. After the local Hugging Face dataset has been
+saved, the pipeline atomically replaces the cutting summary with the final
+counts. `filtered_records` counts rows rejected by the text, language and
+filter-word checks. Their reports are `bad_examples.tsv`, `french_examples.tsv`,
+`english_examples.tsv` and `filtered_*_records.tsv`. `exported_records` is
+the number of rows in both `data.ljson` and the saved dataset. These three
+counts add up to `output_records`. If the dataset save or final summary write
+fails, the cutting summary stays available. A successful empty export reports
+zero. Versions before `77399f1` omitted `exported_records` even on success.
 
 Malformed subtitle timing lines and untimed cue blocks are file errors, not
 empty transcripts. Valid empty SRTs and VTT headers/metadata remain supported.
-An empty line ends a cue, so text after an empty line inside a cue is an
-untimed block. SRT files converted from YouTube's rolling WebVTT by FFmpeg or
-yt-dlp contain such lines, and the error message says so.
+An empty line ends a cue. If a sentence becomes detached from its timing line,
+put it back in the cue where it was spoken. Preflight also catches detached text
+before the next cue identifier. SRT cue numbers are optional. A WebVTT cue can
+have a one-line name immediately before its timing. Captions converted from
+YouTube's rolling WebVTT can contain detached text and may need conversion to
+non-rolling cues. When the error points to a malformed timing line, correct the
+timestamp or the `-->` arrow and keep the empty line between cues.
+
 Each SRT or WebVTT cue should contain the words spoken during its interval.
 Convert broadcast roll-up captions and accumulating dialogue to this form before
 preparation. Preflight reports the source file and line when successive displays
-carry forward one or more complete lines and add new text. It checks for two
-consecutive carry-forwards or a strict majority of all cue changes, allowing up
-to 100 ms between displays. In a two-cue file the single change can establish
-that majority. A short transition cue or inline word timings on the new text can
-also identify a single rolling update within 20 ms. A fresh word timing on a
-copied line counts as evidence that it was spoken again. For an ambiguous track,
-check the audio and put each spoken occurrence in its own cue. A file whose
-carry-forwards stay below these limits is accepted, and preflight logs a warning
-naming the first such cue.
+carry forward one or more complete lines and add new text. For two consecutive
+carry-forwards it points to the first, even if the second follows a short
+transition cue or adds word-timed text. It also checks for a strict majority of
+all cue changes, allowing up to 100 ms between displays. In a two-cue file,
+one carry is a majority. A short transition cue or inline word timings on the
+new text can also identify a single rolling update within 20 ms. A fresh word
+timing on a copied line counts as evidence that it was spoken again. For an
+ambiguous track, check the audio and put each spoken occurrence in its own cue.
+If the carry-forwards stay below these limits, preflight accepts the file and
+logs a warning naming the first such cue.
 
 Separate identified WebVTT cues with an empty line so the identifier cannot
 become training text.

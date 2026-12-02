@@ -11,6 +11,7 @@ from pathlib import Path
 from whisper_prep.config import PipelineConfig
 from whisper_prep.text import TAG_RE, report_name, resolve_path
 from whisper_prep.utils import (
+    atomic_replacement,
     get_compression_ratio,
     is_english,
     is_french,
@@ -272,22 +273,26 @@ def main(config=None):
                 out_folder / f"filtered_{report_name(word)}_records.tsv", sep="\t", index=False
             )
             df = df[~rejected]
-    for path in original_paths - set(df["audio"]):
-        Path(path).unlink(missing_ok=True)
-    # Keep portable metadata consistent with the exported (filtered) data.
-    with output_file.open("w", encoding="utf-8") as stream:
+    # Keep every referenced clip available until the filtered metadata is committed.
+    with (
+        atomic_replacement(output_file) as temporary,
+        temporary.open("w", encoding="utf-8") as stream,
+    ):
         for row in df.to_dict("records"):
             row["audio_path"] = str(Path(row.pop("audio")).relative_to(output_dir))
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    for path in original_paths - set(df["audio"]):
+        Path(path).unlink(missing_ok=True)
+    dataset = pandas_to_hf_dataset(df, config.split_name)
+    save_hf_dataset(dataset, hf_folder)
     # output_records counts what cutting wrote; account for every record removed since.
     summary_path = output_file.with_suffix(".summary.json")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     summary.setdefault("subsampled_silence_records", 0)
     summary["filtered_records"] = processed - len(df)
-    summary["exported_records"] = len(df)
-    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    dataset = pandas_to_hf_dataset(df, config.split_name)
-    save_hf_dataset(dataset, hf_folder)
+    summary["exported_records"] = len(dataset[config.split_name])
+    with atomic_replacement(summary_path) as temporary:
+        temporary.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     LOGGER.info("Exported %d records to %s", len(df), hf_folder)
     if config.upload_to_hu:
         dataset.push_to_hub(config.hu_repo, private=config.hu_private)

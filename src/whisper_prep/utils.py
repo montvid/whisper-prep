@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import zlib
+from contextlib import contextmanager
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 from whisper_prep.text import TAG_RE, drop_text_fragments
@@ -13,6 +16,20 @@ if TYPE_CHECKING:
 
 NETFLIX_CHAR = 42
 NETFLIX_DUR = 7
+
+
+@contextmanager
+def atomic_replacement(target: Path):
+    """Stage a replacement beside an existing file, preserving its permissions."""
+    with NamedTemporaryFile(dir=target.parent, prefix=".whisper-prep-", delete=False) as stream:
+        temporary = Path(stream.name)
+    try:
+        yield temporary
+        shutil.copymode(target, temporary)
+        temporary.replace(target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def fastlid(text):

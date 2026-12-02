@@ -189,3 +189,127 @@ def test_stray_text_before_the_first_cue_keeps_the_plain_message(tmp_path):
     with pytest.raises(ValueError, match="No valid subtitle timing lines") as error:
         read_cues(path)
     assert "empty line" not in str(error.value)
+
+
+@pytest.mark.parametrize("suffix,identifier,line", [("srt", "2", 5), ("vtt", "next speaker", 7)])
+def test_detached_words_before_the_next_cue_identifier_fail_preflight(
+    tmp_path, suffix, identifier, line
+):
+    source = tmp_path / "source"
+    wav(source / "film.wav", 2)
+    path = write_track(
+        source / f"film.{suffix}", [(0, 1000, "Start here"), (1000, 2000, "Finish here")]
+    )
+    contents = path.read_text().replace("\n\n2\n", f"\n\nLost spoken sentence\n{identifier}\n")
+    path.write_text(contents, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="during preflight"):
+        main(folder_config(tmp_path, source))
+    (error,) = json.loads(
+        (tmp_path / "output/case/train/created_dataset/data.errors.json").read_text()
+    )
+    assert f"{path}:{line}" in error["message"]
+    assert "Lost spoken sentence" in error["message"] and "empty line" in error["message"]
+    assert not list((tmp_path / "output").rglob("*.flac"))
+
+
+@pytest.mark.parametrize("suffix,header_lines", [("srt", 0), ("vtt", 2)])
+@pytest.mark.parametrize("separator,timing_line", [("\n\n", 6), ("\n", 5)])
+@pytest.mark.parametrize("delimiter", ["->", "--", ""])
+def test_missing_or_mistyped_timing_delimiter_reports_the_source_line(
+    tmp_path, suffix, header_lines, separator, timing_line, delimiter
+):
+    path = write_track(
+        tmp_path / f"film.{suffix}", [(0, 1000, "Hello"), (1000, 2000, "Good morning")]
+    )
+    contents = path.read_text().replace("\n\n2\n", f"{separator}2\n")
+    before, after = contents.rsplit("-->", 1)
+    path.write_text(before + delimiter + after, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid subtitle timing line") as error:
+        read_cues(path)
+    assert f"{path}:{header_lines + timing_line}:" in str(error.value)
+    assert "rolling" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "timing,body",
+    [("00:00:62,123 --> 00:01:04,000", ""), ("00:00:01,000 --> 00:61:04,000", "Good morning")],
+)
+def test_out_of_range_subtitle_clocks_are_reported_with_their_line(tmp_path, timing, body):
+    path = tmp_path / "range.srt"
+    path.write_text(
+        f"1\n00:00:00,000 --> 00:00:01,000\nHello\n\n2\n{timing}\n{body}\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="Invalid subtitle timing line") as error:
+        read_cues(path)
+    assert f"{path}:6:" in str(error.value)
+    assert timing in str(error.value)
+
+
+@pytest.mark.parametrize("timing", ["00:01, 250 --> 00:02.500", "BROKEN --> 00:02.500"])
+@pytest.mark.parametrize("separator,line", [("\n\n", 6), ("\n", 5)])
+def test_malformed_start_with_a_valid_arrow_reports_its_timing_line(
+    tmp_path, timing, separator, line
+):
+    path = tmp_path / "clock.srt"
+    path.write_text(
+        f"1\n00:00.000 --> 00:01.000\nOpening{separator}2\n{timing}\nMore speech\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Invalid subtitle timing line") as error:
+        read_cues(path)
+    assert f"{path}:{line}:" in str(error.value)
+    assert timing in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "filename,carry_end,final_body,first_carry_line",
+    [
+        ("bridge.srt", 2010, "Beta\nGamma", 10),
+        ("words.vtt", 3000, "Beta\nGamma<00:03.250> word", 12),
+    ],
+)
+def test_rolling_run_reports_its_first_carry_when_rules_overlap(
+    tmp_path, filename, carry_end, final_body, first_carry_line
+):
+    path = write_track(
+        tmp_path / filename,
+        [
+            (0, 1000, "Intro"),
+            (1000, 2000, "Alpha"),
+            (2000, carry_end, "Alpha\nBeta"),
+            (carry_end, 4000, final_body),
+        ],
+    )
+    with pytest.raises(ValueError, match="rolling") as error:
+        read_cues(path)
+    assert f"{path}:{first_carry_line}." in str(error.value)
+
+
+def test_webvtt_identifiers_header_metadata_and_spoken_arrows_are_preserved(tmp_path):
+    path = tmp_path / "named.vtt"
+    path.write_text(
+        "WEBVTT - Film\nKind: captions\nLanguage: en\n\nNOTE reviewed\nignore --> this\n\n"
+        "00:00.500 -> 00:01.500\n00:00.000 --> 00:01.000\nA -> B on the sign\n\n"
+        "Second speaker\n00:01.000 --> 00:02.000\n00:01.250 is where the sign says A --> B.\n\n"
+        "00:02.000 --> 00:03.000\n00:01.000 -- 00:02.500 was the recorded interval.\n",
+        encoding="utf-8",
+    )
+    assert [cue.text for cue in read_cues(path)] == [
+        "A -> B on the sign",
+        "00:01.250 is where the sign says A --> B.",
+        "00:01.000 -- 00:02.500 was the recorded interval.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "identifier", ["NOTE chapter two", "STYLE", "REGION", "STYLE interview", "REGION north"]
+)
+def test_webvtt_metadata_names_can_identify_a_timed_cue(tmp_path, identifier):
+    path = tmp_path / "named.vtt"
+    path.write_text(
+        f"WEBVTT\n\n{identifier}\n00:00.000 --> 00:01.000\nOpening words\n",
+        encoding="utf-8",
+    )
+    assert [cue.text for cue in read_cues(path)] == ["Opening words"]

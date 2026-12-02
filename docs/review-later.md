@@ -26,11 +26,11 @@ These changes follow the [follow-up review corrections](review-followup.md).
 | Finding | Change | Regression coverage |
 | --- | --- | --- |
 | S1 | A file whose carried lines stay below the rolling limits is accepted with a warning that names the first such cue. The repeated words may not have been spoken again. | `test_an_isolated_carry_is_kept_but_reported` |
-| S2 | Three rule boundaries are now tested: one carry in three cues is not a majority, a rolling run is reported at its first carry, and an identical display is not a carry. | `test_one_carry_in_three_cues_is_not_a_majority`, `test_a_rolling_run_is_reported_at_its_first_carry`, `test_an_identical_display_is_not_a_carry_even_if_it_starts_and_ends_alike` |
-| S3 | Text after an empty line inside a cue fails with an explanation. YouTube captions converted to SRT by FFmpeg or yt-dlp contain such lines. | `test_text_after_an_empty_line_inside_a_cue_explains_the_problem`, `test_stray_text_before_the_first_cue_keeps_the_plain_message` |
+| S2 | Added coverage for one carry in three cues, the first reported line in a run of plain rolling captions, and identical displays. | `test_one_carry_in_three_cues_is_not_a_majority`, `test_a_rolling_run_is_reported_at_its_first_carry`, `test_an_identical_display_is_not_a_carry_even_if_it_starts_and_ends_alike` |
+| S3 | Added a diagnostic for a detached block of plain text after a timed cue. This occurs in some YouTube captions converted to SRT by FFmpeg or yt-dlp. | `test_text_after_an_empty_line_inside_a_cue_explains_the_problem`, `test_stray_text_before_the_first_cue_keeps_the_plain_message` |
 | S4 | `data.summary.json` accounts for every cut record: `output_records` equals `subsampled_silence_records` + `filtered_records` + `exported_records`. | `test_summary_accounts_for_every_record_removed_after_cutting` |
 
-## Validation on 2 December 2026
+## Validation through `7a6ef4e` on 2 December 2026
 
 - **Tests:** 263 passed on Python 3.12 (CPU), with the 11 Hub tests deselected. GitHub Actions
   passed on Python 3.11 and 3.12.
@@ -38,3 +38,21 @@ These changes follow the [follow-up review corrections](review-followup.md).
 - **LIEPA-3 output:** with the runner's settings, sample clips give identical labels, prompts,
   FLAC windows and generated subtitles at `8df79ed` (which built the published data),
   `8e39593`, `b97b957` and `77399f1`. Only `data.summary.json` gains the three new counts.
+
+## Follow-up to the fourth review
+
+- The pipeline publishes `exported_records` after the local Hugging Face save
+  succeeds. It replaces the final summary atomically so a write failure
+  preserves the cutting diagnostics.
+- Silence subsampling records the number of rows removed when the replacement
+  manifest is in place. Cleanup then removes the corresponding unused audio.
+- Subtitle preflight reports the source line for a broken timing arrow, including
+  when the separator before the cue is missing. It also detects detached text
+  before a numbered cue, which previously could disappear from the transcript.
+- When two consecutive displays carry text forward and the second also matches
+  a single-update rolling rule, the diagnostic points to the first carry.
+
+The regression tests exercise failed writes, audio cleanup, and subtitle
+preflight through the preparation pipeline.
+[Accounting tests](../tests/test_followup_review_regressions.py) ·
+[Subtitle tests](../tests/test_rolling_captions.py)

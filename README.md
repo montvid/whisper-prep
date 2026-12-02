@@ -161,6 +161,8 @@ JSON audio paths are relative to `data.ljson`; `DataProcessor.read_records` and
 `ljson_to_pandas` resolve them. The directory can be moved as a unit. Audio
 removed by final filtering/subsampling is deleted, and JSON metadata matches
 HF output. An entirely filtered dataset is saved with its empty typed schema.
+The pipeline writes `exported_records` to `data.summary.json` after saving the
+local Hugging Face dataset. A successful empty export reports zero.
 
 ## Downloading and publishing
 

@@ -31,6 +31,7 @@ from whisper_prep.text import (
     resolve_path,
     sanitize_example_id,
 )
+from whisper_prep.utils import atomic_replacement
 
 DURATION = 30000  # 30 seconds in milliseconds
 SAMPLE_RATE = 16000
@@ -1131,6 +1132,8 @@ class DataProcessor:
             list(non_silence_records)
             + list(silence_records)[:: self.subsampling_factor_for_silence]
         )
+        with atomic_replacement(Path(self.output)) as temporary:
+            self.write_records(filtered_records, temporary)
         self.stats["subsampled_silence_records"] = len(records) - len(filtered_records)
 
         # The timestamp-free route references original recordings; only the
@@ -1140,5 +1143,3 @@ class DataProcessor:
             for record in records:
                 if record.audio_path not in retained:
                     Path(record.audio_path).unlink(missing_ok=True)
-        Path(self.output).unlink()
-        self.write_records(filtered_records, self.output)

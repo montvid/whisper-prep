@@ -2,13 +2,20 @@
 
 import logging
 import re
+from itertools import groupby
 from pathlib import Path
 
 from whisper_prep.generation.typing import Utterance
 from whisper_prep.text import VTT_WORD_TIMESTAMP, clean_subtitle_markup, render_subtitle_tags
 
-TIMESTAMP = r"(?:\d+:)?\d{2}:\d{2}[.,]\d{1,3}"
+CLOCK = r"(?:\d+:)?\d{2}:\d{2}"
+TIMESTAMP = CLOCK + r"[.,]\d{1,3}"
 TIMING_LINE = re.compile(rf"^\s*({TIMESTAMP})\s*-->\s*({TIMESTAMP})(?:\s+.*)?$")
+CUE_SETTINGS = r"(?:[ \t]+[\w-]+:\S+)*"
+MISSING_DELIMITER = re.compile(rf"\s*-?{TIMESTAMP}[\W_]*-?{TIMESTAMP}{CUE_SETTINGS}\s*")
+TIMING_END = re.compile(rf"\s*-?{TIMESTAMP}{CUE_SETTINGS}\s*")
+VTT_HEADER = re.compile(r"\A\s*WEBVTT(?:[ \t][^\n]*)?(?:\n[ \t]*[A-Za-z][\w-]*[=:][^\n]*)*(?=\n|$)")
+VTT_METADATA = re.compile(r"NOTE(?:[ \t]|$)|(?:STYLE|REGION)[ \t]*$")
 
 
 def milliseconds(value: str) -> int:
@@ -68,87 +75,135 @@ def _rolling_error(path, line: int, is_vtt: bool) -> ValueError:
     )
 
 
-def read_cues(path: str | Path) -> list[Utterance]:
-    text = read_subtitle_text(path).replace("\r\n", "\n").replace("\r", "\n")
-    is_vtt = Path(path).suffix.lower() == ".vtt"
-    separator = r"\n\n" if is_vtt else r"\n[ \t]*\n"
+def _untimed_error(path, number, text, previous_body):
+    message = f"No valid subtitle timing lines in {path}:{number}: {text!r}"
+    if previous_body is not None:
+        message += (
+            ". In subtitles, an empty line ends a cue. Restore the timing for these words"
+            " or put them back inside the intended cue."
+        )
+        if not any(line.strip() for line in previous_body):
+            message += (
+                " If FFmpeg or yt-dlp converted this file from rolling WebVTT,"
+                " convert the source to non-rolling subtitles first."
+            )
+    return ValueError(message)
+
+
+def _looks_like_timing(line, previous_line):
+    left, arrow, right = line.partition("-->")
+    if not arrow:
+        # A punctuation-only or missing delimiter between two full timestamps.
+        return MISSING_DELIMITER.fullmatch(line) is not None
+    left = left.strip()
+    if re.fullmatch(rf"-?{CLOCK}[.,](?:\S*|[\d \t]*)", left):
+        return True
+    if not TIMING_END.fullmatch(right):
+        return False
+    # A clock-like start may have a damaged field. A preceding numeric ID
+    # also identifies an otherwise unrecognizable single-token start.
+    return (
+        not left
+        or re.fullmatch(r"-?\d+:\S*(?:[ \t]+\d\S*)*", left) is not None
+        or (previous_line.strip().isdigit() and len(left.split()) == 1)
+    )
+
+
+def _timed_cues(text, path, is_vtt):
+    if is_vtt:
+        # A file header may include metadata such as X-TIMESTAMP-MAP.
+        text = VTT_HEADER.sub(lambda match: "\n" * match[0].count("\n"), text, count=1)
 
     def empty_line(line):
         return line == "" if is_vtt else not line.strip()
 
-    if is_vtt:
-        # Metadata blocks are separated by blank lines in WebVTT.
-        text = "\n\n".join(
-            "\n" * block.count("\n")
-            if re.match(r"^(?:NOTE(?:\s|$)|STYLE(?:\s|$)|REGION(?:\s|$))", block.lstrip())
-            else block
-            for block in re.split(separator, text)
-        )
-    follows_cue = False
-    for block in re.split(separator, text):
-        if not block.strip():
+    cues = []
+    next_line = 1
+    for separator, lines in groupby(text.splitlines(), key=empty_line):
+        block = list(lines)
+        first_line = next_line
+        next_line += len(block)
+        if separator:
             continue
-        if any(TIMING_LINE.fullmatch(line) for line in block.splitlines()):
-            follows_cue = True
-            continue
-        if is_vtt and re.fullmatch(
-            r"WEBVTT(?:[ \t][^\n]*)?(?:\n[ \t]*[A-Za-z][\w-]*[=:][^\n]*)*", block.strip()
-        ):
-            continue  # Empty VTTs may still contain a signature and header metadata.
-        message = f"No valid subtitle timing lines in {path}: {block.strip()!r}"
-        if follows_cue:
-            message += (
-                ". It follows a cue: an empty line ends a cue, so text after an empty line"
-                " inside a cue has no timing. Remove empty lines inside cues. Captions converted"
-                " from YouTube's rolling WebVTT, for example by FFmpeg or yt-dlp, contain such"
-                " lines; convert them to non-rolling subtitles first."
-            )
-        raise ValueError(message)
-    lines = text.splitlines()
-    indices = []
-    in_cue = False
-    for index, line in enumerate(lines):
-        match = TIMING_LINE.fullmatch(line)
-        if match:
-            indices.append((index, match))
-            in_cue = True
-        elif empty_line(line):
-            in_cue = False
-        elif "-->" in line and (not in_cue or re.match(r"\s*-?(?:\d+:)?\d{2}:\d{2}[.,]", line)):
-            # Preserve ordinary arrows in cue text; reject broken timing lines,
-            # including cues whose blank separator is missing.
-            raise ValueError(f"Invalid subtitle timing line in {path}:{index + 1}: {line!r}")
+        if is_vtt and VTT_METADATA.match(block[0].lstrip()):
+            # A timing on the second line makes the first line a cue identifier.
+            if len(block) == 1 or not TIMING_LINE.fullmatch(block[1]):
+                continue
+
+        timings = []
+        broken_timings = []
+        for offset, line in enumerate(block):
+            match = TIMING_LINE.fullmatch(line)
+            if match:
+                timings.append((offset, match))
+            elif (not timings and "-->" in line) or _looks_like_timing(
+                line, block[offset - 1] if offset else ""
+            ):
+                broken_timings.append(offset)
+
+        # An identified cue has exactly one ID immediately before its timing.
+        # In WebVTT the ID may contain a literal single-hyphen arrow.
+        prefix = timings[0][0] if timings else len(block)
+        identifier = None
+        if timings and prefix:
+            candidate = block[prefix - 1]
+            if candidate.strip().isdigit() or (is_vtt and "-->" not in candidate):
+                identifier = prefix - 1
+                prefix -= 1
+        for offset in broken_timings:
+            if offset != identifier:
+                raise ValueError(
+                    f"Invalid subtitle timing line in {path}:{first_line + offset}: {block[offset]!r}"
+                )
+        for offset in range(prefix):
+            if block[offset].strip():
+                previous_body = cues[-1][2] if cues else None
+                raise _untimed_error(
+                    path, first_line + offset, "\n".join(block[offset:prefix]), previous_body
+                )
+
+        for position, (start, match) in enumerate(timings):
+            has_next = position + 1 < len(timings)
+            stop = timings[position + 1][0] if has_next else len(block)
+            body = block[start + 1 : stop]
+            # Missing separators are supported for numeric cue IDs.
+            if has_next and len(body) > 1:
+                if body[-1].strip().isdigit():
+                    body.pop()
+                elif (
+                    is_vtt
+                    and not body[-2].strip()
+                    and body[-1].strip()
+                    and any(line.strip() for line in body[:-2])
+                ):
+                    raise ValueError(
+                        f"Ambiguous WebVTT cue identifier in {path}:{first_line + stop - 1}."
+                        " Separate cues with an empty line."
+                    )
+            cues.append((first_line + start, match, body))
+    return cues
+
+
+def read_cues(path: str | Path) -> list[Utterance]:
+    text = read_subtitle_text(path).replace("\r\n", "\n").replace("\r", "\n")
+    is_vtt = Path(path).suffix.lower() == ".vtt"
+    timed = _timed_cues(text, path, is_vtt)
     cues = []
     previous_lines = []
     carry_positions = []
-    for position, (index, match) in enumerate(indices):
-        stop = indices[position + 1][0] if position + 1 < len(indices) else len(lines)
-        body = lines[index + 1 : stop]
-        # A separator ends cue text; a following optional identifier belongs
-        # to the next cue. Missing separators are supported for numeric SRT IDs.
-        separated = False
-        for blank, line in enumerate(body):
-            if empty_line(line):
-                body = body[:blank]
-                separated = True
-                break
-        if not separated and position + 1 < len(indices) and len(body) > 1:
-            if body[-1].strip().isdigit():
-                body.pop()
-            elif (
-                is_vtt
-                and not body[-2].strip()
-                and body[-1].strip()
-                and any(line.strip() for line in body[:-2])
-            ):
-                raise ValueError(
-                    f"Ambiguous WebVTT cue identifier in {path}:{stop}. Separate cues with an empty line."
-                )
+    for position, (number, match, body) in enumerate(timed):
+        try:
+            start = milliseconds(match[1])
+            end = milliseconds(match[2])
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid subtitle timing line in {path}:{number}: {match[0]!r}. {exc}"
+            ) from exc
         cue_text = clean_subtitle_markup(" ".join(body))
         if not cue_text or cue_text == ".":
             previous_lines = []
             continue
-        cue = Utterance(cue_text, milliseconds(match[1]), milliseconds(match[2]))
+        cue = Utterance(cue_text, start, end)
         display, first_timing = _display_lines(body, cue_text)
         if previous_lines and len(display) > 1:
             previous = cues[-1]
@@ -157,24 +212,24 @@ def read_cues(path: str | Path) -> list[Utterance]:
             # supposedly carried text gives that line its own speech alignment.
             carried = _carried_lines(previous_lines, display) if gap <= 100 else 0
             if carried and (first_timing is None or first_timing >= carried):
+                if carry_positions and carry_positions[-1] == position - 1:
+                    raise _rolling_error(path, timed[carry_positions[-1]][0], is_vtt)
                 transition = 0 < previous.end - previous.start < 20
                 word_timed = first_timing is not None and first_timing < len(display)
                 if gap <= 20 and (transition or word_timed):
-                    raise _rolling_error(path, index + 1, is_vtt)
-                if carry_positions and carry_positions[-1] == position - 1:
-                    raise _rolling_error(path, indices[carry_positions[-1]][0] + 1, is_vtt)
+                    raise _rolling_error(path, number, is_vtt)
                 carry_positions.append(position)
         previous_lines = display
         cues.append(cue)
     # Dialogue may accumulate in separate pairs rather than in one continuous run.
     if carry_positions and 2 * len(carry_positions) > len(cues) - 1:
-        raise _rolling_error(path, indices[carry_positions[0]][0] + 1, is_vtt)
+        raise _rolling_error(path, timed[carry_positions[0]][0], is_vtt)
     if carry_positions:
         logging.getLogger(__name__).warning(
             "%s:%d repeats complete lines of the previous cue (%d such cue(s) in the file). "
             "Keep a repeated line only if it was spoken again.",
             path,
-            indices[carry_positions[0]][0] + 1,
+            timed[carry_positions[0]][0],
             len(carry_positions),
         )
     return cues

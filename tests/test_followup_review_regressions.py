@@ -572,3 +572,104 @@ def test_summary_accounts_for_every_record_removed_after_cutting(tmp_path):
             for key in ("subsampled_silence_records", "filtered_records", "exported_records")
         )
     )
+
+
+def test_failed_hf_save_keeps_cutting_summary(tmp_path, monkeypatch):
+    from datasets import DatasetDict
+
+    source = tmp_path / "source"
+    wav(source / "clip.wav", 1)
+    subtitles(source / "clip.srt", [(0, 1000, "One accepted record")])
+
+    def failed_save(self, *args, **kwargs):
+        raise OSError("dataset write failed")
+
+    monkeypatch.setattr(DatasetDict, "save_to_disk", failed_save)
+    with pytest.raises(OSError, match="dataset write failed"):
+        main(folder_config(tmp_path, source))
+    created = tmp_path / "output/case/train/created_dataset"
+    summary = json.loads((created / "data.summary.json").read_text())
+    assert summary["output_records"] == 1
+    assert "exported_records" not in summary
+
+
+def test_interrupted_final_summary_preserves_cutting_counts(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    wav(source / "clip.wav", 1)
+    subtitles(source / "clip.srt", [(0, 1000, "One accepted record")])
+    write_text = Path.write_text
+
+    def interrupted_write(path, data, *args, **kwargs):
+        if '"exported_records"' in data:
+            write_text(path, data[:12], *args, **kwargs)
+            raise OSError("summary write interrupted")
+        return write_text(path, data, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", interrupted_write)
+    with pytest.raises(OSError, match="summary write interrupted"):
+        main(folder_config(tmp_path, source))
+    created = tmp_path / "output/case/train/created_dataset"
+    summary = json.loads((created / "data.summary.json").read_text())
+    assert summary["output_records"] == 1
+    assert "exported_records" not in summary
+    assert {p.name for p in created.iterdir()} == {"data.ljson", "data.summary.json", "dump"}
+
+
+def test_failed_silence_audio_cleanup_reports_committed_metadata(tmp_path, monkeypatch):
+    discarded = tmp_path / "dump/example/30000.flac"
+    unlink = Path.unlink
+
+    def deny_cleanup(path, *args, **kwargs):
+        if path == discarded:
+            raise PermissionError("cannot remove discarded audio")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny_cleanup)
+    with pytest.raises(PermissionError, match="cannot remove discarded audio"):
+        process(tmp_path, [], 60, keep_empty_chance=1, subsampling_factor_for_silence=2)
+    records = DataProcessor.read_records(tmp_path / "data.ljson")
+    assert [Path(row.audio_path).name for row in records] == ["0.flac"]
+    assert Path(records[0].audio_path).is_file()
+    assert discarded.is_file()
+    summary = json.loads((tmp_path / "data.summary.json").read_text())
+    assert summary["output_records"] == 2 and summary["subsampled_silence_records"] == 1
+
+
+def test_interrupted_silence_metadata_preserves_cut_records_and_audio(tmp_path, monkeypatch):
+    write_records = DataProcessor.write_records
+
+    def interrupted_write(records, path):
+        if len(records) == 2:  # Subsampling keeps two of the three cut windows.
+            write_records(records[:1], path)
+            raise OSError("metadata write interrupted")
+        write_records(records, path)
+
+    monkeypatch.setattr(DataProcessor, "write_records", staticmethod(interrupted_write))
+    with pytest.raises(OSError, match="metadata write interrupted"):
+        process(tmp_path, [], 61, keep_empty_chance=1, subsampling_factor_for_silence=2)
+    records = DataProcessor.read_records(tmp_path / "data.ljson")
+    assert [Path(row.audio_path).stem for row in records] == ["0", "30000", "60000"]
+    assert all(Path(row.audio_path).is_file() for row in records)
+    summary = json.loads((tmp_path / "data.summary.json").read_text())
+    assert summary["output_records"] == 3 and summary.get("subsampled_silence_records", 0) == 0
+
+
+def test_interrupted_filter_metadata_keeps_prior_rows_and_audio(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    for name, text in (("short", "Short"), ("long", "Long enough to keep")):
+        wav(source / f"{name}.wav", 1)
+        subtitles(source / f"{name}.srt", [(0, 1000, text)])
+    split = tmp_path / "output/case/train"
+    serialize = json.dumps
+
+    def interrupted_record(row, *args, **kwargs):
+        if isinstance(row, dict) and "audio_path" in row and (split / "bad_examples.tsv").exists():
+            raise OSError("filtered metadata write interrupted")
+        return serialize(row, *args, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", interrupted_record)
+    with pytest.raises(OSError, match="filtered metadata write interrupted"):
+        main({**folder_config(tmp_path, source), "min_text_words": 2})
+    records = DataProcessor.read_records(split / "created_dataset/data.ljson")
+    assert {Path(row.audio_path).parent.name for row in records} == {"short", "long"}
+    assert all(Path(row.audio_path).is_file() for row in records)
