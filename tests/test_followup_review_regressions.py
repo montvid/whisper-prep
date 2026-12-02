@@ -545,3 +545,30 @@ def test_fusion_collects_multiple_decode_failures_in_one_run(tmp_path):
     assert counts["failed_clips"] == 2 and counts["kept_speech_clips"] == 1
     errors = json.loads((tmp_path / "fusion/fusion.errors.json").read_text())
     assert {Path(error["path"]).name for error in errors} == {"missing1.wav", "missing2.wav"}
+
+
+def test_summary_accounts_for_every_record_removed_after_cutting(tmp_path):
+    source = tmp_path / "source"
+    wav(source / "short.wav", 3)
+    subtitles(source / "short.srt", [(0, 2000, "Short")])
+    wav(source / "long.wav", 3)
+    subtitles(source / "long.srt", [(0, 2000, "Long enough to keep")])
+    wav(source / "silent.wav", 95, frequency=0)
+    (source / "silent.srt").write_text("", encoding="utf-8")
+    options = dict(min_text_words=2, keep_empty_chance=1.0, subsampling_factor_for_silence=2)
+    main({**folder_config(tmp_path, source), **options})
+    created = tmp_path / "output/case/train/created_dataset"
+    summary = json.loads((created / "data.summary.json").read_text())
+    exported = (created / "data.ljson").read_text(encoding="utf-8").splitlines()
+    # Each 3 s clip also yields an empty window after its cue; six empty windows in total.
+    assert summary["exported_records"] == len(exported) == 4
+    assert summary["filtered_records"] == 1  # "Short" is below min_text_words
+    assert summary["subsampled_silence_records"] == 3
+    assert (
+        summary["output_records"]
+        == 8
+        == sum(
+            summary[key]
+            for key in ("subsampled_silence_records", "filtered_records", "exported_records")
+        )
+    )

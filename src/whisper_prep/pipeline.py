@@ -239,6 +239,7 @@ def main(config=None):
     )
     processor.run(input_rows=input_rows)
     df = ljson_to_pandas(output_file)
+    processed = len(df)
     original_paths = set(df["audio"])
     df = _apply_basic_text_filters(
         df,
@@ -278,6 +279,13 @@ def main(config=None):
         for row in df.to_dict("records"):
             row["audio_path"] = str(Path(row.pop("audio")).relative_to(output_dir))
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+    # output_records counts what cutting wrote; account for every record removed since.
+    summary_path = output_file.with_suffix(".summary.json")
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary.setdefault("subsampled_silence_records", 0)
+    summary["filtered_records"] = processed - len(df)
+    summary["exported_records"] = len(df)
+    summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     dataset = pandas_to_hf_dataset(df, config.split_name)
     save_hf_dataset(dataset, hf_folder)
     LOGGER.info("Exported %d records to %s", len(df), hf_folder)

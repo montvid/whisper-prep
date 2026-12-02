@@ -89,6 +89,14 @@ and library versions. MP3 bitstreams need not be identical across FFmpeg or
 TorchCodec versions. Worker failures include traceback logs, source paths,
 exception type, `data.errors.json` and `data.summary.json` totals.
 
+In `data.summary.json`, `output_records` counts the records written by cutting.
+A pipeline run also reports what happened to them afterwards:
+`subsampled_silence_records` were removed by `subsampling_factor_for_silence`,
+`filtered_records` by the text, language and filter-word checks (listed in
+`bad_examples.tsv`, `french_examples.tsv`, `english_examples.tsv` and
+`filtered_*_records.tsv`), and `exported_records` are the rows of `data.ljson`
+and the Hugging Face dataset. `output_records` is the sum of these three.
+
 Malformed subtitle timing lines and untimed cue blocks are file errors, not
 empty transcripts. Valid empty SRTs and VTT headers/metadata remain supported.
 Each SRT or WebVTT cue should contain the words spoken during its interval.

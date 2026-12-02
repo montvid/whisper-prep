@@ -1131,6 +1131,7 @@ class DataProcessor:
             list(non_silence_records)
             + list(silence_records)[:: self.subsampling_factor_for_silence]
         )
+        self.stats["subsampled_silence_records"] = len(records) - len(filtered_records)
 
         # The timestamp-free route references original recordings; only the
         # timestamped route creates disposable segment audio for these records.
