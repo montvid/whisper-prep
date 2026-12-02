@@ -84,14 +84,26 @@ def read_cues(path: str | Path) -> list[Utterance]:
             else block
             for block in re.split(separator, text)
         )
+    follows_cue = False
     for block in re.split(separator, text):
-        if not block.strip() or any(TIMING_LINE.fullmatch(line) for line in block.splitlines()):
+        if not block.strip():
+            continue
+        if any(TIMING_LINE.fullmatch(line) for line in block.splitlines()):
+            follows_cue = True
             continue
         if is_vtt and re.fullmatch(
             r"WEBVTT(?:[ \t][^\n]*)?(?:\n[ \t]*[A-Za-z][\w-]*[=:][^\n]*)*", block.strip()
         ):
             continue  # Empty VTTs may still contain a signature and header metadata.
-        raise ValueError(f"No valid subtitle timing lines in {path}: {block.strip()!r}")
+        message = f"No valid subtitle timing lines in {path}: {block.strip()!r}"
+        if follows_cue:
+            message += (
+                ". It follows a cue: an empty line ends a cue, so text after an empty line"
+                " inside a cue has no timing. Remove empty lines inside cues. Captions converted"
+                " from YouTube's rolling WebVTT, for example by FFmpeg or yt-dlp, contain such"
+                " lines; convert them to non-rolling subtitles first."
+            )
+        raise ValueError(message)
     lines = text.splitlines()
     indices = []
     in_cue = False

@@ -168,3 +168,24 @@ def test_an_identical_display_is_not_a_carry_even_if_it_starts_and_ends_alike(tm
     display = "Taip\nNe\nTaip"
     path = write_track(tmp_path / "chant.srt", [(0, 1000, display), (1000, 2000, display)])
     assert len(read_cues(path)) == 2
+
+
+def test_text_after_an_empty_line_inside_a_cue_explains_the_problem(tmp_path):
+    # FFmpeg writes the blank first display line of a YouTube cue as an empty line.
+    path = tmp_path / "converted.srt"
+    path.write_bytes(
+        b"1\n00:00:00,000 --> 00:00:02,330\n\r\nhello everyone and welcome\n\n"
+        b"2\n00:00:02,330 --> 00:00:02,340\nhello everyone and welcome\r\n \n\n"
+    )
+    with pytest.raises(ValueError, match="No valid subtitle timing lines") as error:
+        read_cues(path)
+    assert "an empty line ends a cue" in str(error.value)
+    assert "non-rolling subtitles" in str(error.value)
+
+
+def test_stray_text_before_the_first_cue_keeps_the_plain_message(tmp_path):
+    path = tmp_path / "stray.srt"
+    path.write_text("stray words\n\n1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="No valid subtitle timing lines") as error:
+        read_cues(path)
+    assert "empty line" not in str(error.value)
