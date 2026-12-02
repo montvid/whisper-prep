@@ -54,9 +54,12 @@ separates intentional VAD rejection from caption merging and prevents an
 unexplained input-count gap. These checks also run when resuming finished batches.
 
 The eight-word and compression filters remain the previous training policy;
-their rejected records are retained in each batch's `bad_examples.tsv`. They can
-affect Lithuanian phonetic clips disproportionately and should be evaluated with
-held-out training metrics before changing that policy.
+their rejected records are retained in each batch's `bad_examples.tsv`. From
+commit `77399f1`, `prep_summary.json` also counts them as `filtered_records`, and
+`output_records` equals `subsampled_silence_records` + `filtered_records` +
+`exported_records`. Batches prepared earlier lack these three counts. The filters
+can affect Lithuanian phonetic clips disproportionately and should be evaluated
+with held-out training metrics before changing that policy.
 
 Rebuilding is not byte-for-byte compatible with the historical output: fixed
 normalization, timestamp handling, token packing, filtering and seeded fusion

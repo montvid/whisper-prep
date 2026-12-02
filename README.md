@@ -147,7 +147,7 @@ out_folder_base/dataset_name/split_name/
 ├── normalized_transcripts/         # Optional copies and mapping TSV
 ├── created_dataset/
 │   ├── data.ljson                  # audio_path, text, language, prompt
-│   ├── data.summary.json           # File, cue and output counts
+│   ├── data.summary.json           # File, cue and record counts
 │   ├── data.errors.json            # Present when files fail
 │   └── dump/<id>/<start_ms>.<audio_format>
 ├── hf/                             # Saved Hugging Face DatasetDict
@@ -213,7 +213,9 @@ instead of silently skipping. The initial run needs public Hub access.
 
 GitHub Actions runs local-fixture tests, lint and packaging on Python 3.11/3.12.
 Its manual `hub` option enables the network group. Regression coverage and
-intentional compatibility changes are recorded in [review fixes](docs/review-fixes.md).
+intentional compatibility changes are recorded in [review fixes](docs/review-fixes.md),
+[the additional review](docs/review-additional.md),
+[follow-up corrections](docs/review-followup.md) and [later rounds](docs/review-later.md).
 
 ## License and credits
 

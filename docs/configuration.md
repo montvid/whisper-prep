@@ -99,6 +99,9 @@ and the Hugging Face dataset. `output_records` is the sum of these three.
 
 Malformed subtitle timing lines and untimed cue blocks are file errors, not
 empty transcripts. Valid empty SRTs and VTT headers/metadata remain supported.
+An empty line ends a cue, so text after an empty line inside a cue is an
+untimed block. SRT files converted from YouTube's rolling WebVTT by FFmpeg or
+yt-dlp contain such lines, and the error message says so.
 Each SRT or WebVTT cue should contain the words spoken during its interval.
 Convert broadcast roll-up captions and accumulating dialogue to this form before
 preparation. Preflight reports the source file and line when successive displays
