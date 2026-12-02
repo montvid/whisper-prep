@@ -157,4 +157,12 @@ def read_cues(path: str | Path) -> list[Utterance]:
     # Dialogue may accumulate in separate pairs rather than in one continuous run.
     if carry_positions and 2 * len(carry_positions) > len(cues) - 1:
         raise _rolling_error(path, indices[carry_positions[0]][0] + 1, is_vtt)
+    if carry_positions:
+        logging.getLogger(__name__).warning(
+            "%s:%d repeats complete lines of the previous cue (%d such cue(s) in the file). "
+            "Keep a repeated line only if it was spoken again.",
+            path,
+            indices[carry_positions[0]][0] + 1,
+            len(carry_positions),
+        )
     return cues

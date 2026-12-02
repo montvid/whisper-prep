@@ -100,7 +100,9 @@ to 100 ms between displays. In a two-cue file the single change can establish
 that majority. A short transition cue or inline word timings on the new text can
 also identify a single rolling update within 20 ms. A fresh word timing on a
 copied line counts as evidence that it was spoken again. For an ambiguous track,
-check the audio and put each spoken occurrence in its own cue.
+check the audio and put each spoken occurrence in its own cue. A file whose
+carry-forwards stay below these limits is accepted, and preflight logs a warning
+naming the first such cue.
 
 Separate identified WebVTT cues with an empty line so the identifier cannot
 become training text.

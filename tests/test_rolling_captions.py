@@ -1,4 +1,5 @@
 import json
+import logging
 
 import pytest
 
@@ -130,3 +131,40 @@ def test_fresh_word_timings_on_a_carried_line_are_evidence_of_new_speech(tmp_pat
 def test_two_cues_need_a_visible_continuous_roll(tmp_path, start, second, expected):
     path = write_track(tmp_path / "song.srt", [(0, 1000, "Oh yes"), (start, 2000, second)])
     assert [cue.text for cue in read_cues(path)] == ["Oh yes", expected]
+
+
+def test_an_isolated_carry_is_kept_but_reported(tmp_path, caplog):
+    ordinary = [f"Ordinary line {i}" for i in range(8)]
+    bodies = ordinary[:4] + ["- Kur eini?", "- Kur eini?\n- Namo."] + ordinary[4:]
+    path = write_track(
+        tmp_path / "film.srt", [(i * 1000, (i + 1) * 1000, body) for i, body in enumerate(bodies)]
+    )
+    with caplog.at_level(logging.WARNING, logger="whisper_prep.subtitling.parse"):
+        assert len(read_cues(path)) == 10
+    (record,) = caplog.records
+    assert record.getMessage().startswith(f"{path}:22 repeats complete lines of the previous cue")
+
+
+def test_one_carry_in_three_cues_is_not_a_majority(tmp_path):
+    bodies = ["Intro", "- Kur eini?", "- Kur eini?\n- Namo."]
+    path = write_track(
+        tmp_path / "short.srt", [(i * 1000, (i + 1) * 1000, body) for i, body in enumerate(bodies)]
+    )
+    assert len(read_cues(path)) == 3
+
+
+def test_a_rolling_run_is_reported_at_its_first_carry(tmp_path):
+    displays = ["Intro", "Title", "Presenter", "One\nTwo\nThree", "Two\nThree\nFour"]
+    displays += ["Two\nThree\nFour\nFive", "Outro"]
+    path = write_track(
+        tmp_path / "news.srt", [(i * 1000, (i + 1) * 1000, body) for i, body in enumerate(displays)]
+    )
+    with pytest.raises(ValueError) as error:
+        read_cues(path)
+    assert f"{path}:20." in str(error.value)
+
+
+def test_an_identical_display_is_not_a_carry_even_if_it_starts_and_ends_alike(tmp_path):
+    display = "Taip\nNe\nTaip"
+    path = write_track(tmp_path / "chant.srt", [(0, 1000, display), (1000, 2000, display)])
+    assert len(read_cues(path)) == 2
